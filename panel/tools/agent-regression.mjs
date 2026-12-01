@@ -416,6 +416,32 @@ check('Stop has a settle watchdog', /current\.finish\?\.\(-1\)/.test(chatSource)
 check('Stop covers the retry gap', /let turnRunning/.test(chatSource) && /turnStopped/.test(chatSource));
 check('Retry wait aborts on Stop', /if \(turnStopped\) return false/.test(chatSource));
 check('Busy includes the retry gap', /Boolean\(active \|\| turnRunning\)/.test(chatSource));
+// The settle condition must belong to THIS prompt: the service does not reset
+// time.idle/outcome when a prompt arrives, so a second clause without the
+// sentAt guard settled on the previous run's state at the very first poll —
+// an empty answer while the real run kept going in the desktop app.
+check('settle trusts only this prompt idle', /if \(idle && idle >= sentAt\)/.test(chatSource));
+check('stale outcome cannot settle a turn', !/idle && outcome && outcome !== 'running'/.test(chatSource));
+check(
+  'settle stops a session that went busy after idle',
+  /time\?\.busy \|\| 0\) > idle[\s\S]{0,160}opencodeService\.interrupt/.test(chatSource),
+);
+check(
+  'a failed poll interrupts the run',
+  /interrupt\(info, sessionId\)\.catch\(\(\) => \{\}\);[\s\S]{0,60}if \(active\) \{/.test(chatSource),
+);
+check('an interrupted run reads as Stopped', /outcome === 'interrupted' && !failure\) active\.stopped = true/.test(chatSource));
+check(
+  'a vanished session is re-minted mid-turn',
+  /err\.status === 404 && noWorkSeen/.test(chatSource) && /openFreshSession/.test(chatSource),
+);
+check('a vanished session with work fails in plain words', /session disappeared mid-turn/.test(chatSource));
+check(
+  'empty runs retry instead of failing at once',
+  /const emptyRun =/.test(chatSource) && /\|\| emptyRun\(result\)/.test(chatSource),
+);
+const ocServiceSource = read('service/opencode-service.mjs');
+check('poll reads the newest message window', /order=desc/.test(ocServiceSource) && /\.reverse\(\)/.test(ocServiceSource));
 const mainSource = read('main.mjs');
 const httpSource = read('service/http.mjs');
 const modelsSource = read('service/models.mjs');

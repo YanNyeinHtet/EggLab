@@ -1682,6 +1682,24 @@ export async function send(text, files = [], refMap = {}) {
       return extra && extra !== primary ? `${primary} ${extra}` : primary;
     };
 
+    // A thread can be bound to a session this service does not know (another
+    // service's session, a session deleted elsewhere, a restarted desktop).
+    // Prompting and polling recover the same way: mint a fresh desktop
+    // session for the thread instead of failing the turn on a 404.
+    const openFreshSession = async () => {
+      const created = await opencodeService.createSession(info, {
+        agent: agentId,
+        model: ref,
+        directory: agentDir,
+        title,
+      });
+      sessionId = created.id;
+      bound.sessionId = sessionId;
+      active.sessionId = sessionId;
+      setSession(sessionId, title);
+      emit('chat', { action: 'session', id: sessionId });
+    };
+
     let sentAt = 0;
     const pushPrompt = async () => {
       try {
@@ -1692,17 +1710,7 @@ export async function send(text, files = [], refMap = {}) {
         // A thread bound to a session from another service cannot be reused.
         // Start a fresh desktop session rather than losing the turn.
         if (err.status === 404) {
-          const created = await opencodeService.createSession(info, {
-            agent: agentId,
-            model: ref,
-            directory: agentDir,
-            title,
-          });
-          sessionId = created.id;
-          bound.sessionId = sessionId;
-          active.sessionId = sessionId;
-          setSession(sessionId, title);
-          emit('chat', { action: 'session', id: sessionId });
+          await openFreshSession();
           const sent = await opencodeService.prompt(info, sessionId, agentMessage, sendFiles);
           sentAt = Number(sent?.time?.created || Date.now());
           return null;
@@ -1715,14 +1723,39 @@ export async function send(text, files = [], refMap = {}) {
     let lastTools = '';
     let lastProgress = Date.now();
     let sawWork = false;
+    let freshTries = 0;
     try {
       const promptError = await pushPrompt();
       if (promptError) throw promptError;
       while (!turnStopped && !finished) {
-        const [detail, list] = await Promise.all([
-          opencodeService.getSession(info, sessionId),
-          opencodeService.messages(info, sessionId),
-        ]);
+        let detail;
+        let list;
+        try {
+          [detail, list] = await Promise.all([
+            opencodeService.getSession(info, sessionId),
+            opencodeService.messages(info, sessionId),
+          ]);
+        } catch (err) {
+          // The session can vanish mid-turn (service restart, deletion in
+          // another window). Recover exactly like prompt time does — but only
+          // while the turn has produced nothing visible: re-running after
+          // real work would duplicate it, and the recovery loop stays bounded.
+          const noWorkSeen = !lastText && (lastTools === '' || lastTools === '[]');
+          if (err.status === 404 && noWorkSeen && !turnStopped && freshTries < 2) {
+            freshTries++;
+            await openFreshSession();
+            lastProgress = Date.now();
+            const resend = await pushPrompt();
+            if (resend) throw resend;
+            continue;
+          }
+          if (err.status === 404) {
+            throw new Error(
+              "This chat's OpenCode session disappeared mid-turn. Send the message again to continue in a fresh session.",
+            );
+          }
+          throw err;
+        }
         let text = '';
         const tools = new Map();
         let failure = null;
@@ -1769,7 +1802,25 @@ export async function send(text, files = [], refMap = {}) {
         }
         const idle = Number(detail?.time?.idle || 0);
         const outcome = detail?.outcome;
-        if ((idle && idle >= sentAt) || (idle && outcome && outcome !== 'running')) {
+        // Settle only on an idle timestamp THIS prompt produced. The service
+        // does not reset time.idle/outcome when a prompt arrives, so a
+        // re-prompted session carries the previous run's terminal state for
+        // seconds — the old second clause settled on that stale state at the
+        // very first poll: an empty answer while the real run kept going in
+        // the desktop app. time.idle is written when a run completes (it
+        // matches the idle message's timestamp), so idle >= sentAt is this
+        // prompt's own completion.
+        if (idle && idle >= sentAt) {
+          // An interrupt from outside EggLab (the desktop app's own Stop)
+          // ends the run without a failure: read it as Stopped so the turn
+          // is not retried and not reported as an empty answer.
+          if (outcome === 'interrupted' && !failure) active.stopped = true;
+          // A busy mark newer than the idle being settled on means something
+          // went busy after that completion — stop it rather than leaving a
+          // run behind that the user cannot see.
+          if (Number(detail?.time?.busy || 0) > idle) {
+            opencodeService.interrupt(info, sessionId).catch(() => {});
+          }
           settle(failure || outcome === 'failed' ? 1 : 0);
           break;
         }
@@ -1795,6 +1846,11 @@ export async function send(text, files = [], refMap = {}) {
         settle(-1);
       }
     } catch (err) {
+      // The turn is over; if the desktop session is still working, stop it.
+      // A run left behind here is the "the agent keeps going after the
+      // answer" symptom, and the next prompt would queue behind it.
+      // interrupt() is a no-op on an idle session or a closed app.
+      opencodeService.interrupt(info, sessionId).catch(() => {});
       if (active) {
         active.error = err.message;
         active.stderr = err.body || '';
@@ -1865,6 +1921,11 @@ export async function send(text, files = [], refMap = {}) {
   // already streamed text or called tools, to avoid duplicating it.
   const didWork = (r) =>
     Boolean(r.text && r.text.trim()) || (Array.isArray(r.tools) && r.tools.length > 0);
+  // A run that ended cleanly with no text and no tools gave the user nothing
+  // to read — as retryable as a dropped socket (same prompt, fresh run).
+  // Without this it fell straight through to the empty-answer error even
+  // though the retry loop was already looking at the result.
+  const emptyRun = (r) => !r.stopped && !r.error && Number(r.code) === 0 && !didWork(r);
 
   const heartbeat = (note) =>
     emit('chat', { action: 'status', id: agentItem.id, note });
@@ -1891,7 +1952,7 @@ export async function send(text, files = [], refMap = {}) {
     !desktopOnlyFree(result) &&
     !authError(result) &&
     !modelUnavailable(result) &&
-    (atCapacity(result) || transient(result) || stalled(result)) &&
+    (atCapacity(result) || transient(result) || stalled(result) || emptyRun(result)) &&
     !didWork(result) &&
     Date.now() - startedTurn < budgetMs
   ) {
@@ -1899,7 +1960,13 @@ export async function send(text, files = [], refMap = {}) {
     const backoff = Math.min(maxMs, baseMs * Math.pow(2, attempts - 1));
     const jitter = Math.floor(Math.random() * (baseMs / 4));
     const waitMs = backoff + jitter;
-    const why = atCapacity(result) ? 'at capacity' : stalled(result) ? 'did not respond' : 'lost the connection';
+    const why = atCapacity(result)
+      ? 'at capacity'
+      : stalled(result)
+        ? 'did not respond'
+        : emptyRun(result)
+          ? 'returned an empty answer'
+          : 'lost the connection';
     heartbeat(`${model} ${why} — retry ${attempts}/${maxRetries} in ${Math.round(waitMs / 1000)}s`);
     if (!(await waitWithHeartbeat(waitMs, `${model} ${why} — retrying (${attempts}/${maxRetries})`))) break;
     if (turnStopped) break;

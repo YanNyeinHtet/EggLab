@@ -245,13 +245,24 @@ export async function getSession(info, id) {
   return result?.data || result;
 }
 
+/**
+ * The newest `limit` messages, oldest first.
+ *
+ * The service caps `limit` at 200, and an ascending window returns the
+ * OLDEST 200 — once a chat grows past the cap, the current turn's messages
+ * fall outside it and the poll loop reads its own answer as "no answer".
+ * Descending fetches the newest window instead (the cap can only ever hide
+ * history, never the turn in flight); the reverse restores chronological
+ * order for the caller.
+ */
 export async function messages(info, id, limit = 200) {
   const result = await api(
     info,
     'GET',
-    `/api/session/${encodeURIComponent(id)}/message?limit=${limit}&order=asc`,
+    `/api/session/${encodeURIComponent(id)}/message?limit=${limit}&order=desc`,
   );
-  return Array.isArray(result?.data) ? result.data : [];
+  const list = Array.isArray(result?.data) ? result.data : [];
+  return list.slice().reverse();
 }
 
 export async function prompt(info, id, text, files = []) {
