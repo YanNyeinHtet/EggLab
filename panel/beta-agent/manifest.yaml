@@ -42,7 +42,7 @@ skills:
     description: Instruction edits, marked-photo and separate-mask local edits, sketch guidance, multi-reference roles, identity/product preservation, scoped changes and seam checks.
     triggers: [image_edit, instruction_edit, direct_edit, multi_reference, visual_mask, native_mask, circle_annotation, paint_annotation, annotated_edit, mask_edit, sketch_edit, reference_compositing, identity_preservation, relight, retouch, object_removal, product_placement, virtual_try_on, material_transfer]
     required_for: [source_image_edit, reference_composite]
-    references: [references/reference-editing/reference-mapping.md, references/reference-editing/local-edit-and-seam-control.md, references/research/local/qwen-image-2.1-features.md, references/research/local/qwen-seamless-local-edit.md]
+    references: [references/reference-editing/reference-mapping.md, references/reference-editing/vision-refs-and-recreate.md, references/reference-editing/local-edit-and-seam-control.md, references/research/local/qwen-image-2.1-features.md, references/research/local/qwen-seamless-local-edit.md]
   - name: transparency
     path: skills/transparency/SKILL.md
     description: True alpha generation/edit, subject extraction, transparent edits, alpha validation, edge checks for compositing and mask fallbacks.
@@ -74,6 +74,7 @@ references:
   - references/engine/qwen-image-2.1-legacy-facts.md
   - references/image-generation/prompt-blueprint.md
   - references/reference-editing/reference-mapping.md
+  - references/reference-editing/vision-refs-and-recreate.md
   - references/reference-editing/local-edit-and-seam-control.md
   - references/transparency/alpha-workflow.md
   - references/photocraft/command-catalog.md

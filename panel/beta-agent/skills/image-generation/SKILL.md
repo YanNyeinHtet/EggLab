@@ -68,7 +68,7 @@ When the user supplies multiple images for a new frame, route through `reference
 - identity donor(s);
 - product/material/lighting/style donor(s).
 
-Do not ask one donor to supply everything. For a new scene, describe the scene actively and lock identity/product to the references. For group portraits, state the left-to-right order and which donor supplies which person.
+Do not ask one donor to supply everything. For a new scene, describe the scene actively and lock identity/product to the references. For group portraits, state the left-to-right order and which donor supplies which person. Inspect each reference and state what it actually contains — the engine reads every ref through the vision projector, so your text routes what transfers (`references/reference-editing/vision-refs-and-recreate.md`).
 
 ## 6. Transparency and RGBA
 

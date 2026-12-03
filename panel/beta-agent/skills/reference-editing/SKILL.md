@@ -18,6 +18,7 @@ Choose the narrowest method that matches the user's input. The router defines th
 | Method | User input | Meaning | Primary tool path |
 |---|---|---|---|
 | `direct` | One source image + instruction | Transform the source without donor images or a separate selector | `egl_edit` |
+| `recreate` | One user-supplied image to replicate | Re-render the same image faithfully; no donors, fresh seed, prompt drives fidelity | `egl_edit` with that image as the only input |
 | `multi_reference` | Source + one or more donor images | Transfer specific content or attributes from named references into the source | `egl_edit` with ordered `images` |
 | `native_mask` | Painted mask layer in PhotoCraft, or a separate mask file | The mask is a special region selector, not a visual donor | PhotoCraft: `egl_photocraft_edit_active` with `mask_layer`; attachment: `egl_edit` with `init_image` + `mask_image` + `strength` |
 | `circle_annotation` | Source with coloured circles or other marks | Marks visually identify existing objects/regions and map to instructions | Build/inspect the marked preview, then `egl_edit` |
@@ -38,6 +39,7 @@ Before composing the prompt:
 5. For a mask workflow, the mask is a special `mask_image`/`mask_layer` input. Do not insert it into the ordinary donor list or count it as an ordinary donor unless a future, explicitly documented EggLab workflow says otherwise.
 6. For an annotation workflow, the marked preview is the source canvas (`image_1`). Additional donor images follow it.
 7. If two inputs have genuinely ambiguous roles and choosing incorrectly would materially change the result, ask one focused question. Otherwise state the interpretation and proceed.
+8. Inspect every user-attached reference with `egl_inspect` when your model can view images, and note what each one actually contains (subject, palette, material, style, exact visible text) to use in the prompt. The engine reads every reference through the vision projector (the same Qwen3-VL family as the text encoder, spliced into the prompt as `<imageN>` blocks) even when your model cannot view images — never drop a ref because you are blind to it. If you cannot view images, do not invent contents: use the user's description or the role only.
 
 ### Standard reference roles
 
@@ -108,6 +110,7 @@ If two references conflict, resolve the conflict before rendering. If the user's
 - For an edit, treat `image_1` as the source composition unless the live workflow explicitly defines a different role.
 - Mention each ordinary donor with its correct `<imageN>` tag.
 - Point to an identity/product image instead of trying to recreate its likeness or design from a long text description.
+- Describe **non-identity** reference content concretely (palette, material, cut, mood, exact visible text) so your text routes what transfers; the vision projector puts each ref's pixels into the prompt, so vague role wording lets the model take whatever it wants.
 - Preserve only the features that matter; do not repeat a complete description of the source image.
 - State exact text in quotation marks. Do not paraphrase legal copy, labels, product names, numbers or user-provided wording.
 - Do not put output dimensions or aspect ratio in the prompt unless the user explicitly asks for a composition/size change and the tool supports it. Ordinary edits should follow the source canvas unless the runtime says otherwise.
@@ -125,6 +128,18 @@ Use `direct` when the user gives one source image and a text instruction, with n
 6. Inspect the returned image with `egl_inspect` and evaluate the requested change and collateral drift.
 
 Do not use `egl_generate` for this operation. If the requested change is too broad to count as an edit (for example, a new scene with no composition to preserve), return to the router and reclassify the job.
+
+### Recreating an image (`recreate`)
+
+Use `recreate` when the user asks to copy, replicate or re-render an image they supplied ("recreate this image", "make the same picture again").
+
+1. Inspect the source and describe the full target state in the prompt — composition, subject, palette, lighting, materials, exact visible text. On this model there is no strength slider: fidelity is driven by the prompt, not a denoise value.
+2. One ref only, as the only input — no donors. The prompt routes the vision; state what must match.
+3. Use a fresh seed, never the seed that produced the reference (it replays the starting noise and returns an oversaturated copy).
+4. State honest limits: references are downscaled to 768 px on the long side, so sub-pixel logo/type detail will not survive. Never promise pixel-perfect output.
+5. Verify with `egl_inspect` against the source and report the weakest aspects. Do not recreate a real person's likeness without the consent the source requires.
+
+Full recipe: `references/reference-editing/vision-refs-and-recreate.md`.
 
 ## 5. Multi-reference editing
 
@@ -352,6 +367,7 @@ For a seam-sensitive edit, inspect the boundary at native size. If the transitio
 Load these only when the decision requires them:
 
 - `references/reference-editing/reference-mapping.md` — image-role mapping and reference handling.
+- `references/reference-editing/vision-refs-and-recreate.md` — how the engine reads refs through the vision projector, describing attached refs in the prompt, and the `recreate` recipe.
 - `references/reference-editing/local-edit-and-seam-control.md` — local-edit methods and seam troubleshooting.
 - `references/research/local/qwen-image-2.1-features.md` — EggLab's verified Qwen capability notes.
 - The current Qwen seamless/local-edit research when a region boundary or preservation issue needs deeper investigation.

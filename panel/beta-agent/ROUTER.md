@@ -56,6 +56,7 @@ An existing image is the canvas being transformed.
 | `circle_annotation` | Photo with coloured circles | Annotation preview → `egl_edit` |
 | `paint_annotation` | Photo with painted regions | Annotation preview → `egl_edit` |
 | `sketch_guided` | Sketch or structural reference | Inspect, describe structure, then use supported editing path |
+| `recreate` | One user-supplied image to replicate | `egl_edit` with that image as the only input, fresh seed |
 
 ### Image roles and prompt rules
 
@@ -68,6 +69,8 @@ An existing image is the canvas being transformed.
 - Quote exact required text.
 - Follow the source composition and aspect ratio unless instructed otherwise.
 - Never promise pixel-perfect preservation unless the runtime guarantees it.
+- Inspect every attached reference and state what it actually contains; the engine encodes each ref into the prompt with the vision projector (same Qwen3-VL as the text encoder), so the text must route roles — point at identity, describe non-identity attributes concretely.
+- For `recreate`: one ref only, fresh seed (never the ref's own seed), and a prompt describing the full target state.
 
 ### Method-specific rules
 
@@ -85,6 +88,7 @@ Always load:
 
 Load matching references:
 - Multi-reference → `references/reference-editing/reference-mapping.md`
+- Reference description or recreate → `references/reference-editing/vision-refs-and-recreate.md`
 - Mask/local edit → `references/reference-editing/local-edit-and-seam-control.md`
 - Advanced seamless editing → `references/research/local/qwen-seamless-local-edit.md`
 - Transparency → `skills/transparency/SKILL.md` and its declared references.
