@@ -760,6 +760,84 @@ check(
   /conversation follows that piece/.test(mcpSource2),
 );
 
+// ---- Phase C2: the manifest-aware skill gate -----------------------------
+// The gate compares the session's loaded set against the served package's own
+// manifest, so the beta manifest is contract: every declared file must exist on
+// disk, every map value must be a manifest skill name, and the server/harness
+// maps must stay identical (the packaged server runs as a standalone copy
+// under the knowledge dir, so chat.mjs mirrors the map instead of importing).
+let betaManifest = null;
+try {
+  betaManifest = yaml.load(read('beta-agent/manifest.yaml'));
+  check('the beta manifest parses', Boolean(betaManifest?.skills?.length), `${betaManifest?.skills?.length || 0} skills`);
+} catch (err) {
+  check('the beta manifest parses', false, err.message);
+}
+if (betaManifest) {
+  const betaBase = path.join(PANEL, 'beta-agent');
+  for (const skill of betaManifest.skills || []) {
+    const declared = [skill.path, ...(skill.references || [])].filter(Boolean);
+    const gone = declared.filter((rel) => !exists(rel, betaBase));
+    check(
+      `the beta manifest ${skill.name} declares files that exist`,
+      Boolean(skill.path) && declared.length > 1 && !gone.length,
+      gone.join(', ') || `${declared.length} files`,
+    );
+  }
+  const reEditing = (betaManifest.skills || []).find((s) => s.name === 'reference-editing');
+  check(
+    'the beta gate can demand the vision protocol',
+    (reEditing?.references || []).includes('references/reference-editing/vision-refs-and-recreate.md'),
+  );
+}
+
+const mapPairs = (src) => {
+  const block = src.match(/PRODUCTION_SKILL_MAP = Object\.freeze\(\{([\s\S]*?)\}\)/);
+  return block ? [...block[1].matchAll(/(\w+):\s*'([a-z-]+)'/g)].map((m) => `${m[1]}=${m[2]}`).sort() : null;
+};
+const mcpMap = mapPairs(mcpSource2);
+const chatMap = mapPairs(chatSource);
+const betaSkillNames = new Set((betaManifest?.skills || []).map((s) => s.name));
+check(
+  'the production skill map is identical in server and harness',
+  Boolean(mcpMap && chatMap) && mcpMap.length === 6 && mcpMap.join('|') === chatMap.join('|'),
+  mcpMap ? mcpMap.join(' ') : 'map not found',
+);
+check(
+  'every map key is a real tool and every value a beta skill',
+  Boolean(mcpMap) &&
+    mcpMap.every((pair) => {
+      const [tool, skill] = pair.split('=');
+      return toolNames.has(tool) && betaSkillNames.has(skill);
+    }),
+);
+check(
+  'the server gate is manifest-aware and fail-silent',
+  /import os from 'node:os'/.test(mcpSource2) &&
+    /function parseManifestSkills\(\)/.test(mcpSource2) &&
+    /const manifestSkills = parseManifestSkills\(\)/.test(mcpSource2) &&
+    /manifestSkills\?\.\[skillName\]/.test(mcpSource2) &&
+    /loadedPaths\.add\(result\.path\)/.test(mcpSource2) &&
+    /gate-blocks\.jsonl/.test(mcpSource2),
+);
+check(
+  'the gate keeps the legacy one-bit fallback verbatim',
+  /skills\/reference-editing\/SKILL\.md for edits, skills\/design-pipeline\/SKILL\.md for designs/.test(mcpSource2) &&
+    /Production stays locked until the skill body is read\./.test(mcpSource2),
+);
+check('compact status leads with the loaded knowledge set', /loadedKnowledge: \[\.\.\.loadedPaths\]/.test(mcpSource2));
+check(
+  'the harness re-checks the loaded set after the turn',
+  /PRODUCTION_SKILL_MAP/.test(chatSource) &&
+    /Declared files never read/.test(chatSource) &&
+    /readFileSync\(manifestFile, 'utf8'\)/.test(chatSource) &&
+    /skillIndex\(path\.join\(KNOWLEDGE_BETA_DIR, 'manifest\.yaml'\)\)/.test(chatSource),
+);
+check(
+  'the router tells the agent the gate is enforced',
+  /Enforced, not advised/.test(read('beta-agent/ROUTER.md')),
+);
+
 // ---- Phase D: assets ---------------------------------------------------
 check(
   'finished renders are recorded as chat assets',

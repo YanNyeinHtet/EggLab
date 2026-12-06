@@ -24,6 +24,8 @@ Before the first production tool call:
 
 **Important:** Reading a skill does not automatically load its references. Call `egl_read_knowledge` separately for every required file. Never assume recursive loading or silently skip a dependency.
 
+**Enforced, not advised:** the harness gates every production tool (`egl_generate`, `egl_edit`, the PhotoCraft production tools) on the loaded set — the routed skill's `SKILL.md` plus every reference that skill declares must have been read in this session. A blocked call names the missing files; read them and call the tool again. Files of one skill never unlock another tool's skill.
+
 If a required file is missing or unreadable, report it and do not proceed with a workflow that depends on it. Never load the entire references directory.
 
 ## Step 1 — Top-Level Route

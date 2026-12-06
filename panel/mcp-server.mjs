@@ -10,6 +10,7 @@
 import http from 'node:http';
 import fs from 'node:fs';
 import path from 'node:path';
+import os from 'node:os';
 import { fileURLToPath } from 'node:url';
 
 // The knowledge package root. Defaults to the folder this file lives in
@@ -773,6 +774,114 @@ const activeTools = agentProfile
   : tools;
 const activeToolNames = new Set(activeTools.map((tool) => tool.name));
 
+// The production tools and the knowledge skill each one belongs to. The gate
+// in callTool() below asks "is THIS tool's skill fully loaded?" — not "was any
+// skill read" (the old one-bit gate let any egl_read_knowledge unlock egl_edit).
+// Mirrored in service/chat.mjs (the harness warning) and parity-checked by
+// tools/agent-regression.mjs; keep both maps identical.
+const PRODUCTION_SKILL_MAP = Object.freeze({
+  generate: 'design-pipeline',
+  edit: 'reference-editing',
+  photocraft_edit_active: 'photocraft-production',
+  photocraft_place: 'photocraft-production',
+  photocraft_command: 'photocraft-production',
+  photocraft_batch: 'photocraft-production',
+});
+
+// Every knowledge path this session actually read — successful reads only, a
+// not_found must never unlock the gate. The manifest-aware gate below compares
+// each skill's declared files against this set.
+const loadedPaths = new Set();
+
+// Gate blocks are measured, not guessed: one JSONL line per block so the
+// friction — and the manifest's strictness — can be reviewed after a run. The
+// log directory is derived here instead of importing service/paths.mjs because
+// packaged installs copy this file next to the knowledge package
+// (resources\knowledge\mcp-server.mjs), where ../service does not exist.
+// paths.mjs detects PACKAGED from its own module URL; that test cannot fire
+// here once this file is copied out of app.asar, but this file only ever runs
+// packaged under ELECTRON_RUN_AS_NODE, which sets the electron version key.
+function gateBlockLogDir() {
+  const appData = process.env.APPDATA || path.join(os.homedir(), 'AppData', 'Roaming');
+  return process.versions.electron
+    ? path.join(appData, 'EggLab', 'logs')
+    : path.join(PANEL_DIR, 'logs');
+}
+
+function logGateBlock(entry) {
+  try {
+    const dir = gateBlockLogDir();
+    fs.mkdirSync(dir, { recursive: true });
+    fs.appendFileSync(
+      path.join(dir, 'gate-blocks.jsonl'),
+      `${JSON.stringify({ ...entry, ts: new Date().toISOString() })}\n`,
+    );
+  } catch {
+    // Fail silent: logging must never stand between the agent and production.
+  }
+}
+
+// The manifest-aware skill gate. parseManifestSkills() reads the skills block
+// of the knowledge package's own manifest.yaml (the same file egl_read_knowledge
+// serves): each skill's path plus the references it declares. The beta vision
+// protocol was skipped precisely because the gate was one bit — now the gate
+// knows which files each skill declares. Flow-style `references: [a, b]` only,
+// matching both packages' manifests. Optional `required`/`conditional` lists:
+// an explicit `required` list replaces "every reference"; absent means all
+// references are required. Returns null when the manifest is missing or
+// unparseable, and the gate falls back to the legacy one-bit check.
+function parseManifestSkills() {
+  const manifestFile = path.join(PANEL_DIR, 'manifest.yaml');
+  let text;
+  try {
+    text = fs.readFileSync(manifestFile, 'utf8');
+  } catch {
+    return null;
+  }
+  const skills = {};
+  let inSkills = false;
+  let current = null;
+  for (const line of text.split(/\r?\n/)) {
+    if (/^skills:\s*$/.test(line)) {
+      inSkills = true;
+      continue;
+    }
+    // The top-level `references:` block that follows the skills belongs to no
+    // skill; a column-0 key ends the block.
+    if (inSkills && /^[A-Za-z]/.test(line)) break;
+    if (!inSkills) continue;
+    const name = line.match(/^\s*-\s+name:\s*(.+?)\s*$/);
+    if (name) {
+      current = { path: '', references: [], required: null, conditional: [] };
+      skills[name[1].trim()] = current;
+      continue;
+    }
+    if (!current) continue;
+    const field = line.match(/^\s+(path|references|required|conditional):\s*(.*)$/);
+    if (!field) continue;
+    const [, key, rest] = field;
+    if (key === 'path') {
+      current.path = rest.trim();
+      continue;
+    }
+    const list = rest.match(/^\[(.*)\]$/);
+    if (!list) continue;
+    const items = list[1].split(',').map((item) => item.trim()).filter(Boolean);
+    if (key === 'references') current.references.push(...items);
+    else if (key === 'required') current.required = (current.required || []).concat(items);
+    else current.conditional.push(...items);
+  }
+  return Object.keys(skills).length ? skills : null;
+}
+
+const manifestSkills = parseManifestSkills();
+if (!manifestSkills) {
+  console.warn(
+    `[mcp] no readable skills block in ${path.join(PANEL_DIR, 'manifest.yaml')} — ` +
+      'the beta skill gate falls back to the one-bit knowledgeLoaded check.',
+  );
+}
+
 // Prompt gate for painted-mask edits. The panel marks the editable area for the
 // model, so the agent names the change, not the mask. Each rule is a failure seen
 // in a real job: "remove all text" was sent for a masked area, and "reconstruct
@@ -869,16 +978,38 @@ async function callTool(name, args = {}) {
   }
   if (name === 'read_knowledge') knowledgeLoaded = true;
   if (name === 'inspect') inspectedAny = true;
-  if (
-    TOOL_PROFILE === 'agent-beta' &&
-    !knowledgeLoaded &&
-    ['generate', 'edit', 'photocraft_edit_active', 'photocraft_place'].includes(name)
-  ) {
-    throw new Error(
-      'Load the routed skill first: call egl_read_knowledge (ROUTER.md step 0) — ' +
-        'skills/reference-editing/SKILL.md for edits, skills/design-pipeline/SKILL.md for designs, ' +
-        'skills/photocraft-production/SKILL.md for canvas work. Production stays locked until the skill body is read.',
-    );
+  if (TOOL_PROFILE === 'agent-beta' && Object.hasOwn(PRODUCTION_SKILL_MAP, name)) {
+    const skillName = PRODUCTION_SKILL_MAP[name];
+    const entry = manifestSkills?.[skillName];
+    if (entry) {
+      // Strict per-skill gate: the skill's own SKILL.md plus every reference it
+      // declares must have been read in this session. An explicit `required`
+      // list replaces "every reference"; files of some other skill never unlock
+      // this tool.
+      const needed = [entry.path, ...(entry.required?.length ? entry.required : entry.references)].filter(Boolean);
+      const missing = needed.filter((p) => !loadedPaths.has(p));
+      if (missing.length) {
+        logGateBlock({ tool: name, skill: skillName, missing });
+        throw new Error(
+          `Load the routed skill first: call egl_read_knowledge (ROUTER.md step 0) — ` +
+            `skill "${skillName}" is not fully loaded (missing ${missing.length} of ${needed.length} files). ` +
+            `Read every missing file with egl_read_knowledge, then call egl_${name} again: ${missing.join(', ')}.` +
+            (skillName === 'reference-editing'
+              ? ' The SKILL.md alone is not enough: images the user attached are references, not captions — ' +
+                'references/reference-editing/vision-refs-and-recreate.md is the recreate-this-image protocol. ' +
+                'Load it with the skill and read every attached image through it.'
+              : ''),
+        );
+      }
+    } else if (!knowledgeLoaded) {
+      // Fail-open: no (or unparseable) manifest — the legacy one-bit gate.
+      logGateBlock({ tool: name, skill: skillName, missing: null });
+      throw new Error(
+        'Load the routed skill first: call egl_read_knowledge (ROUTER.md step 0) — ' +
+          'skills/reference-editing/SKILL.md for edits, skills/design-pipeline/SKILL.md for designs, ' +
+          'skills/photocraft-production/SKILL.md for canvas work. Production stays locked until the skill body is read.',
+      );
+    }
   }
   if (
     TOOL_PROFILE === 'agent-beta' &&
@@ -926,6 +1057,9 @@ async function callTool(name, args = {}) {
         .map(([key]) => key);
       const wf = e.workflows?.[s.workflow] || {};
       return {
+        // First key on purpose: the harness slices tool output to 600 chars,
+        // so the loaded set has to sit early to survive into the transcript.
+        loadedKnowledge: [...loadedPaths],
         engine: { ready: !!e.ready, editReady: !!e.editReady },
         models: missing.length ? { missing } : 'all present',
         workflow: s.workflow,
@@ -943,8 +1077,13 @@ async function callTool(name, args = {}) {
       };
     }
 
-    case 'read_knowledge':
-      return readKnowledge(args.path);
+    case 'read_knowledge': {
+      const result = readKnowledge(args.path);
+      // Only a successful read counts toward the skill gate; a not_found path
+      // must never unlock production.
+      if (result.ok) loadedPaths.add(result.path);
+      return result;
+    }
 
     case 'inspect': {
       const image = readImage(args.path);

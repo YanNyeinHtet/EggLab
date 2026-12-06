@@ -103,9 +103,26 @@ try {
     capabilities: {},
     clientInfo: { name: 'mask-gate-test', version: '1' },
   });
-  // The beta harness locks production until the routed skill is read and the
-  // source has been inspected. Satisfy both gates the way the agent must.
-  await call('read_knowledge', { path: 'skills/reference-editing/SKILL.md' });
+  // The beta harness locks each production tool until ITS skill is fully
+  // loaded (SKILL.md + every reference the manifest declares) and the source
+  // has been inspected. This test drives egl_edit (reference-editing) and
+  // egl_photocraft_edit_active (photocraft-production); load both skill sets
+  // the way the agent must.
+  for (const p of [
+    'skills/reference-editing/SKILL.md',
+    'references/reference-editing/reference-mapping.md',
+    'references/reference-editing/local-edit-and-seam-control.md',
+    'references/research/local/qwen-image-2.1-features.md',
+    'references/research/local/qwen-seamless-local-edit.md',
+    'skills/photocraft-production/SKILL.md',
+    'references/photocraft/command-catalog.md',
+    'references/photocraft/document-type-shapes.md',
+    'references/photocraft/layers-masks-adjustments.md',
+    'references/photocraft/filters-transform-export.md',
+  ]) {
+    const r = await call('read_knowledge', { path: p });
+    if (/"ok":\s*false/.test(r.text)) throw new Error(`setup read failed: ${p} — ${r.text.slice(0, 120)}`);
+  }
   await call('inspect', { path: 'C:/a/source.png' });
 
   const rejects = [

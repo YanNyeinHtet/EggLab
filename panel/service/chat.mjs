@@ -45,6 +45,21 @@ const AGENT_CORE_TOOLS = Object.freeze([
   'photocraft_batch',
 ]);
 
+// The production tools and the knowledge skill each one belongs to. The MCP
+// gate in mcp-server.mjs blocks these tools until the mapped skill is fully
+// loaded (SKILL.md + every declared reference); the post-turn harness check
+// below re-checks the same map against what the turn actually read. Mirrors
+// PRODUCTION_SKILL_MAP in mcp-server.mjs and is parity-checked by
+// tools/agent-regression.mjs — keep both maps identical.
+const PRODUCTION_SKILL_MAP = Object.freeze({
+  generate: 'design-pipeline',
+  edit: 'reference-editing',
+  photocraft_edit_active: 'photocraft-production',
+  photocraft_place: 'photocraft-production',
+  photocraft_command: 'photocraft-production',
+  photocraft_batch: 'photocraft-production',
+});
+
 /**
  * OpenCode v2 agent permissions. The v1 `permission` map is silently ignored
  * on 2.x and the v1 `tools` allowlist is ignored on the v2 `agents` shape, so
@@ -82,11 +97,15 @@ function unquote(value) {
  * Startup exposes skill metadata only. The bodies stay on disk and are read
  * through the MCP knowledge tool after ROUTER.md selects them.
  */
-/** Read the skill manifest of one knowledge package (default: the official one). */
+/**
+ * Read the skill manifest of one knowledge package (default: the official one).
+ * Also collects each skill's flow-style `references: [a, b]` list — the
+ * post-turn harness check compares it against what the turn actually read.
+ */
 function skillIndex(manifestFile = MANIFEST_FILE) {
   let text = '';
   try {
-    text = fs.readFileSync(MANIFEST_FILE, 'utf8');
+    text = fs.readFileSync(manifestFile, 'utf8');
   } catch {
     return [];
   }
@@ -102,13 +121,15 @@ function skillIndex(manifestFile = MANIFEST_FILE) {
     if (!inSkills) continue;
     const name = line.match(/^\s*-\s+name:\s*(.+?)\s*$/);
     if (name) {
-      current = { name: unquote(name[1]), description: '' };
+      current = { name: unquote(name[1]), description: '', references: [] };
       skills.push(current);
       continue;
     }
     if (!current) continue;
     const desc = line.match(/^\s+description:\s*(.+?)\s*$/);
     if (desc) current.description = unquote(desc[1]);
+    const refs = line.match(/^\s+references:\s*\[([^\]]*)\]\s*$/);
+    if (refs) current.references = refs[1].split(',').map((r) => unquote(r.trim())).filter(Boolean);
   }
   return skills.filter((skill) => skill.name && skill.description);
 }
@@ -2030,17 +2051,47 @@ export async function send(text, files = [], refMap = {}) {
   }
   // Production without the routed skill is the silent failure mode: the agent
   // answers from the core prompt and improvises the protocols. Make it visible.
+  // The MCP gate enforces the loaded set per production tool; this is the
+  // post-hoc net for fail-open runs (manifest missing) and the friction record.
   if (betaAgent && !result.stopped) {
     const tools = result.tools || [];
-    const produced = tools.some((t) =>
-      /generate|edit|photocraft_place|photocraft_command|photocraft_batch/i.test(String(t?.name || '')),
-    );
-    const loadedSkill = tools.some((t) => /read_knowledge/i.test(String(t?.name || '')));
-    if (produced && !loadedSkill) {
+    const stripEgl = (name) => String(name || '').replace(/^(egl_)+/, '');
+    const produced = tools
+      .map((t) => stripEgl(t?.name))
+      .filter((name) => Object.hasOwn(PRODUCTION_SKILL_MAP, name));
+    // Live chips carry the bare input path in `arg`; rebuilt history carries
+    // the JSON input. Accept both shapes.
+    const readPaths = tools
+      .filter((t) => /read_knowledge/i.test(String(t?.name || '')))
+      .map((t) => {
+        const raw = String(t.arg || '').trim();
+        const json = raw.match(/"path"\s*:\s*"([^"]+)"/);
+        return (json ? json[1] : raw).replace(/\\/g, '/');
+      })
+      .filter((p) => p && /\.(md|ya?ml|txt)$/i.test(p));
+    if (produced.length && !readPaths.length) {
       noteSystem(
         'Harness check: this turn produced work without calling egl_read_knowledge. ' +
           'Load the routed skill (ROUTER.md step 0) before the next pass.',
       );
+    } else if (produced.length) {
+      // Name the declared files of each produced tool's skill that were never
+      // read: a half-loaded skill is how the vision protocol gets skipped.
+      const betaSkills = skillIndex(path.join(KNOWLEDGE_BETA_DIR, 'manifest.yaml'));
+      const missing = [];
+      for (const tool of produced) {
+        const entry = betaSkills.find((s) => s.name === PRODUCTION_SKILL_MAP[tool]);
+        for (const declared of [entry?.path, ...(entry?.references || [])].filter(Boolean)) {
+          if (!readPaths.includes(declared) && !missing.includes(declared)) missing.push(declared);
+        }
+      }
+      if (missing.length) {
+        noteSystem(
+          'Harness check: production ran while the routed skill was only partially loaded. ' +
+            `Declared files never read — ${missing.join(', ')}. ` +
+            'Read them with egl_read_knowledge before the next pass.',
+        );
+      }
     }
   }
   saveHistory();
