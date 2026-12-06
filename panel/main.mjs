@@ -768,6 +768,17 @@ ipcMain.handle('setup:action', async (e, { action, payload } = {}) => {
       }
       return status;
     }
+    case 'photocraft-install': {
+      // The install finishes in the background; rebuild the workspace when it
+      // does, so the agent picks up the new exe/cli without a restart.
+      return await setup.installPhotoCraft(() => {
+        if (serviceUrl) {
+          try {
+            chat.buildWorkspace({ url: serviceUrl, token: TOKEN });
+          } catch {}
+        }
+      });
+    }
     case 'engine':
       return await setup.installEngine(payload?.variant || 'auto', Boolean(payload?.force));
     case 'opencode':

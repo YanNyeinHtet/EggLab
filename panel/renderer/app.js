@@ -3059,6 +3059,7 @@ function renderSetup() {
   const en = st.engine;
   const mo = st.models;
   const ocPercent = oc.total ? Math.min(100, Math.floor((oc.received / oc.total) * 100)) : 0;
+  const pcPercent = pc.total ? Math.min(100, Math.floor((pc.received / pc.total) * 100)) : 0;
   const missing = mo.missing || [];
   const modelLine = mo.entries
     .map(
@@ -3078,6 +3079,18 @@ function renderSetup() {
         ? 'Extracting…'
         : '';
   const pick = S.setupVariant || 'auto';
+  const pcPhase =
+    pc.phase === 'resolving'
+      ? 'Looking up the latest release…'
+      : pc.phase === 'downloading'
+        ? pc.total
+          ? `Downloading… ${pcPercent}%`
+          : 'Downloading…'
+        : pc.phase === 'verifying'
+          ? 'Verifying the archive…'
+          : pc.phase === 'extracting'
+            ? 'Extracting…'
+            : '';
   const opt = (value, label) => `<option value="${value}" ${pick === value ? 'selected' : ''}>${label}</option>`;
   const currentModel = S.settings?.opencode?.model || '';
   const ocReport = S.setupOcReport || null;
@@ -3090,13 +3103,15 @@ function renderSetup() {
     .join('');
 
   $('#setupBody').innerHTML = `
-    <div class="setup-step ${pc.found ? 'ok' : 'miss'}">
-      <div class="setup-step-head"><span class="setup-dot"></span><b>PhotoCraft</b>${setupBadge(pc.found, 'Found', 'Not found')}</div>
-      <p class="setup-note">${pc.found ? esc(pc.exe) : 'The canvas app EggLab places renders into. Install PhotoCraft, then re-scan or locate its executable.'}</p>
+    <div class="setup-step ${pc.running ? 'busy' : pc.found ? 'ok' : 'miss'}">
+      <div class="setup-step-head"><span class="setup-dot"></span><b>PhotoCraft</b>${pc.running ? '<span class="setup-pill">Working…</span>' : setupBadge(pc.found, 'Found', 'Not found')}</div>
+      <p class="setup-note">${pc.found ? `${esc(pc.exe)}${pc.version ? ` · v${esc(pc.version)}` : ''}` : 'The canvas app EggLab places renders into. Download the portable build (~200 MB) and EggLab installs it, or locate an existing install.'}${pc.error ? `<br><span class="setup-err">${esc(pc.error)}</span>` : ''}</p>
+      ${pc.running ? `<div class="setup-progress"><i style="width:${pcPercent}%"></i></div><p class="setup-note">${esc(pcPhase || 'Preparing…')}</p>` : ''}
       <div class="setup-actions">
-        ${pc.found ? '' : '<button class="mini" data-setup="get-pc">Download PhotoCraft…</button>'}
-        <button class="mini" data-setup="locate-pc">Locate…</button>
         ${pc.found ? '<button class="mini" data-setup="launch-pc">Launch</button>' : ''}
+        ${pc.found || pc.running ? '' : '<button class="mini" data-setup="install-pc">Download PhotoCraft…</button>'}
+        <button class="mini" data-setup="locate-pc">Locate…</button>
+        ${pc.found || pc.running ? '' : '<button class="mini" data-setup="get-pc">Download page…</button>'}
       </div>
     </div>
     <div class="setup-step ${oc.running ? 'busy' : oc.found ? 'ok' : 'miss'}">
@@ -3194,7 +3209,11 @@ async function onSetupAction(action) {
         break;
       }
       case 'get-pc':
-        await api.openExternal('https://getartcraft.com/');
+        await api.openExternal('https://getartcraft.com/apps/photocraft');
+        break;
+      case 'install-pc':
+        await api.setupAction('photocraft-install');
+        toast('PhotoCraft download started - keep EggLab open.');
         break;
       case 'launch-pc':
         await api.pcLaunch();
@@ -3321,6 +3340,20 @@ function handleSetupEvent(ev) {
       refreshRuntime();
       if (ev.status === 'done') toast('Image engine ready.');
       else toast(ev.error || 'Engine download failed.', 'error');
+      return;
+    }
+  } else if (ev.step === 'photocraft') {
+    const pc = st.photocraft;
+    if (ev.phase) pc.phase = ev.phase;
+    if (ev.received !== undefined) pc.received = ev.received;
+    if (ev.total !== undefined) pc.total = ev.total;
+    pc.running = ['running', 'downloading', 'verifying', 'extracting'].includes(ev.status);
+    if (ev.status === 'done' || ev.status === 'error') {
+      pc.error = ev.error || null;
+      loadSetup();
+      refreshRuntime();
+      if (ev.status === 'done') toast('PhotoCraft installed.');
+      else toast(ev.error || 'PhotoCraft install failed.', 'error');
       return;
     }
   } else if (ev.step === 'opencode') {

@@ -2,7 +2,8 @@
  * First-run setup: detect the pieces EggLab needs and fetch the ones that can
  * be installed automatically.
  *
- *   PhotoCraft   companion app; detect + let the user locate its exe
+ *   PhotoCraft   companion app; detect, or download the portable release
+ *                and install it (SHA256-verified, resumable)
  *   OpenCode     agent runtime; standalone zip from the pinned release
  *   Engine       stable-diffusion.cpp; the same resumable downloader the
  *                installer uses (engine-install.ps1)
@@ -12,7 +13,9 @@
  * live progress while the HTTP API and the renderer stay decoupled.
  */
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
+import crypto from 'node:crypto';
 import { spawn, execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 import { emit } from './bus.mjs';
@@ -56,6 +59,7 @@ const execFileAsync = promisify(execFile);
 
 const state = {
   engine: { running: false, variant: '', error: null, log: [] },
+  photocraft: { running: false, phase: '', received: 0, total: 0, error: null, version: null, dir: '' },
   opencode: { running: false, phase: '', received: 0, total: 0, error: null },
   importing: { running: false, file: '', received: 0, total: 0, error: null },
 };
@@ -113,6 +117,13 @@ export async function setupStatus() {
       found: pcFound,
       exe: pcExe,
       projectRoot: s.photocraft?.projectRoot || '',
+      running: state.photocraft.running,
+      phase: state.photocraft.phase,
+      received: state.photocraft.received,
+      total: state.photocraft.total,
+      error: state.photocraft.error,
+      version: state.photocraft.version,
+      dir: state.photocraft.dir,
     },
     opencode: {
       found: Boolean(oc),
@@ -211,6 +222,179 @@ export async function setPhotoCraft(filePath) {
   });
   emit('settings', { settings: getSettings() });
   return setupStatus();
+}
+
+/* ------------------------------------------------------------------ */
+/* PhotoCraft auto-install                                             */
+/* ------------------------------------------------------------------ */
+
+// PhotoCraft ships a portable zip with every release. The wizard resolves the
+// latest stable release from GitHub (nightlies are prereleases and are
+// skipped), verifies the archive against the release's SHA256SUMS.txt and
+// extracts it to %LOCALAPPDATA%\Programs\PhotoCraft - one of the folders
+// detectPhotoCraft() already scans, so a re-scan finds the install even if
+// the settings patch is ever lost. A release without the portable zip, or a
+// feed that cannot be reached, degrades to the manual paths (download page,
+// Locate…).
+const PHOTOCRAFT_REPO_API = 'https://api.github.com/repos/storytold/photocraft/releases/latest';
+
+function photocraftInstallDir() {
+  const local = process.env.LOCALAPPDATA || path.join(os.homedir(), 'AppData', 'Local');
+  return path.join(local, 'Programs', 'PhotoCraft');
+}
+
+/** GitHub API JSON with the same curl fallback the asset downloads use. */
+async function fetchReleaseJson(url) {
+  try {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 20000);
+    try {
+      const res = await fetch(url, {
+        headers: { 'user-agent': 'EggLab/0.1', accept: 'application/vnd.github+json' },
+        signal: controller.signal,
+      });
+      if (!res.ok) throw new Error(`HTTP ${res.status}`);
+      return await res.json();
+    } finally {
+      clearTimeout(timer);
+    }
+  } catch {
+    const { stdout } = await execFileAsync(
+      'curl.exe',
+      ['-sL', '--fail', '--ssl-no-revoke', '--retry', '3', '--connect-timeout', '20', '-H', 'User-Agent: EggLab', url],
+      { windowsHide: true, timeout: 60000, maxBuffer: 8 * 1024 * 1024 },
+    );
+    return JSON.parse(stdout);
+  }
+}
+
+async function sha256File(file) {
+  const hash = crypto.createHash('sha256');
+  for await (const chunk of fs.createReadStream(file)) hash.update(chunk);
+  return hash.digest('hex');
+}
+
+/**
+ * Download and install PhotoCraft. Runs in the background like the engine and
+ * OpenCode installs; progress arrives as `setup` bus events (step
+ * "photocraft"). `onInstalled` fires once, after the settings patch, so the
+ * callers can rebuild the agent workspace with the new paths.
+ */
+export async function installPhotoCraft(onInstalled) {
+  if (state.photocraft.running) return { started: false, running: true };
+  state.photocraft = { running: true, phase: 'resolving', received: 0, total: 0, error: null, version: null, dir: '' };
+  const phase = (name, extra = {}) => {
+    state.photocraft.phase = name;
+    emit('setup', { step: 'photocraft', status: 'running', phase: name, ...extra });
+  };
+  phase('resolving');
+  (async () => {
+    let release = null;
+    try {
+      release = await fetchReleaseJson(PHOTOCRAFT_REPO_API);
+    } catch (err) {
+      throw new Error(`Could not reach the PhotoCraft release feed: ${err.message}`);
+    }
+    if (!release || Array.isArray(release) || !release.tag_name) {
+      throw new Error('GitHub returned no PhotoCraft release. Use the download page or "Locate…" instead.');
+    }
+    const version = String(release.tag_name).replace(/^v/i, '');
+    const arch = process.arch === 'arm64' ? 'arm64' : 'x64';
+    const asset = (release.assets || []).find((a) =>
+      new RegExp(`^photocraft-.*-windows-${arch}-portable\\.zip$`, 'i').test(String(a.name || '')),
+    );
+    if (!asset?.browser_download_url) {
+      throw new Error(`Release ${release.tag_name} has no windows-${arch} portable zip.`);
+    }
+    state.photocraft.version = version;
+    state.photocraft.total = asset.size || 0;
+
+    const zip = path.join(TMP_DIR, `photocraft-${version}-portable.zip`);
+    phase('downloading');
+    await downloadFile(asset.browser_download_url, zip, (received, total) => {
+      state.photocraft.received = received;
+      if (total) state.photocraft.total = total;
+      emit('setup', {
+        step: 'photocraft',
+        status: 'downloading',
+        phase: 'downloading',
+        received,
+        total: total || state.photocraft.total,
+      });
+    });
+
+    // Verify against the release's SHA256SUMS.txt when the entry is there.
+    // An unavailable sums file degrades to a warning: the archive arrived over
+    // HTTPS from the official repo, the same trust the engine pin relies on.
+    phase('verifying');
+    const sumsAsset = (release.assets || []).find((a) => a.name === 'SHA256SUMS.txt');
+    if (sumsAsset?.browser_download_url) {
+      const sumsFile = path.join(TMP_DIR, `photocraft-${version}-SHA256SUMS.txt`);
+      let expected = '';
+      try {
+        await downloadFile(sumsAsset.browser_download_url, sumsFile);
+        const entry = fs
+          .readFileSync(sumsFile, 'utf8')
+          .split(/\r?\n/)
+          .map((line) => line.trim())
+          .find((line) => {
+            const parts = line.split(/\s+/);
+            return parts.length >= 2 && parts[1].replace(/^\*/, '').toLowerCase() === asset.name.toLowerCase();
+          });
+        if (entry) expected = entry.split(/\s+/)[0].toLowerCase();
+      } catch (err) {
+        console.warn(`[setup] PhotoCraft SHA256SUMS unavailable: ${err.message}`);
+      }
+      try {
+        fs.rmSync(sumsFile, { force: true });
+      } catch {}
+      if (expected) {
+        const got = await sha256File(zip);
+        if (expected !== got) {
+          try {
+            fs.rmSync(zip, { force: true });
+          } catch {}
+          throw new Error('SHA256 mismatch on the PhotoCraft archive. Press install again to retry.');
+        }
+      }
+    }
+
+    phase('extracting');
+    const dest = photocraftInstallDir();
+    fs.mkdirSync(dest, { recursive: true });
+    await extractZip(zip, dest);
+    const exe = findFile(dest, 'photocraft.exe');
+    if (!exe) throw new Error('photocraft.exe was not found inside the downloaded archive.');
+    const dir = path.dirname(exe);
+    const cli = path.join(dir, 'photocraft-cli.exe');
+    state.photocraft.dir = dir;
+    patchSettings({
+      photocraft: {
+        exe,
+        ...(fs.existsSync(cli) ? { cli } : {}),
+      },
+    });
+    emit('settings', { settings: getSettings() });
+    state.photocraft.phase = 'done';
+    state.photocraft.received = state.photocraft.total;
+    emit('setup', { step: 'photocraft', status: 'done', version, exe, dir });
+    try {
+      onInstalled?.();
+    } catch {}
+  })()
+    .catch((err) => {
+      state.photocraft.error = err.message;
+      state.photocraft.phase = 'error';
+      emit('setup', { step: 'photocraft', status: 'error', error: err.message });
+    })
+    .finally(() => {
+      state.photocraft.running = false;
+      try {
+        fs.rmSync(path.join(TMP_DIR, `photocraft-${state.photocraft.version || ''}-portable.zip`), { force: true });
+      } catch {}
+    });
+
+  return { started: true, repo: PHOTOCRAFT_REPO_API };
 }
 
 /* ------------------------------------------------------------------ */

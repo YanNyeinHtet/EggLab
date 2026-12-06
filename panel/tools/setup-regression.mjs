@@ -92,6 +92,32 @@ check(
   'setup offers the PhotoCraft download link',
   /get-pc/.test(rendererSource) && /getartcraft\.com/.test(rendererSource),
 );
+// ---- PhotoCraft auto-install -------------------------------------------
+check(
+  'setup downloads the PhotoCraft portable release automatically',
+  /export async function installPhotoCraft/.test(setup) &&
+    /api\.github\.com\/repos\/storytold\/photocraft\/releases\/latest/.test(setup) &&
+    /windows-\$\{arch\}-portable/.test(setup),
+);
+check(
+  'the PhotoCraft install is SHA256-verified against the release sums',
+  /SHA256SUMS\.txt/.test(setup) && /sha256File/.test(setup) && /SHA256 mismatch/.test(setup),
+);
+check(
+  'PhotoCraft installs where detection already looks',
+  /'Programs', 'PhotoCraft'/.test(setup) && /'Programs', 'PhotoCraft'/.test(settingsSource),
+);
+check(
+  'the PhotoCraft install is wired through IPC, HTTP and the wizard',
+  /photocraft-install/.test(mainSource) &&
+    /photocraft-install/.test(httpSource) &&
+    /install-pc/.test(rendererSource) &&
+    /photocraft-install/.test(rendererSource),
+);
+check(
+  'the wizard reports PhotoCraft install progress',
+  /step === 'photocraft'/.test(rendererSource) && /running: state\.photocraft\.running/.test(setup),
+);
 check('README links to PhotoCraft', /getartcraft\.com/.test(read('README.md')));
 check('package declares the MIT license', pkg.license === 'MIT');
 check(

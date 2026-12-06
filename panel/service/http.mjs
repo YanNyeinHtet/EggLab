@@ -134,6 +134,19 @@ async function handle(req, res, url) {
       return json(res, 200, status);
     }
 
+    case 'POST /api/setup/photocraft-install':
+      return json(
+        res,
+        200,
+        await setup.installPhotoCraft(() => {
+          if (selfUrl) {
+            try {
+              chat.buildWorkspace({ url: selfUrl, token: TOKEN });
+            } catch {}
+          }
+        }),
+      );
+
     case 'POST /api/setup/engine':
       return json(res, 200, await setup.installEngine(body.variant || 'auto', Boolean(body.force)));
 

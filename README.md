@@ -21,7 +21,7 @@ Python, no cloud rendering.
 ## Requirements
 
 - Windows 10 or 11 (x64)
-- **PhotoCraft** installed ([download free](https://getartcraft.com/)) — the canvas app EggLab drives; not bundled
+- **PhotoCraft** ([download free](https://getartcraft.com/)) — the canvas app EggLab drives; the setup wizard downloads and installs it for you, or you install it yourself
 - ~25 GB free disk: engine (17 MB–1.5 GB depending on GPU) + models (~20 GB, your choice)
 - A GPU is strongly recommended:
   - NVIDIA → CUDA engine (fastest, ~1.4 GB download)
@@ -54,7 +54,7 @@ The wizard checks the four pieces EggLab needs:
 
 | Piece | What it is | What the wizard does |
 |---|---|---|
-| **PhotoCraft** | The canvas app ([download free](https://getartcraft.com/)) | Detects it, or lets you locate `photocraft.exe` |
+| **PhotoCraft** | The canvas app ([download free](https://getartcraft.com/)) | Detects it, downloads the portable build for you, or lets you locate `photocraft.exe` |
 | **OpenCode** | The agent runtime | Detects an existing install, or downloads the standalone build (~78 MB) |
 | **Engine** | stable-diffusion.cpp | Usually installed already; can re-download and switch GPU variant |
 | **Models** | Qwen-Image-2.1 + VAE + text encoder + turbo LoRA | Downloads missing files (resumable) or imports files you already have |

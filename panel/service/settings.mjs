@@ -29,7 +29,8 @@ export const ASPECTS = {
 /**
  * PhotoCraft install folder: sibling checkout first (dev), then the usual
  * per-user/Program Files locations. Empty when nothing is found — the
- * first-run wizard then asks the user to locate it (or skip).
+ * first-run wizard then downloads the portable release, or the user locates
+ * an existing exe.
  */
 export function detectPhotoCraft() {
   const candidates = [
